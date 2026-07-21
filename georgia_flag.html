@@ -366,6 +366,11 @@ function maybeDescend() {
     viewY = (viewY - oy) / SUB;
     zoom *= SUB;
     path.push(chosen);
+    if (diveTarget) {
+      diveTarget.x = (diveTarget.x - ox) / SUB;
+      diveTarget.y = (diveTarget.y - oy) / SUB;
+      diveTarget.fs /= SUB;
+    }
   }
 }
 
@@ -381,6 +386,11 @@ function maybeAscend() {
     viewX = ox + viewX * SUB;
     viewY = oy + viewY * SUB;
     zoom /= SUB;
+    if (diveTarget) {
+      diveTarget.x = ox + diveTarget.x * SUB;
+      diveTarget.y = oy + diveTarget.y * SUB;
+      diveTarget.fs *= SUB;
+    }
   }
 }
 
@@ -421,6 +431,7 @@ function cancelDive() {
     diveRaf = null;
   }
   diveActive = false;
+  diveTarget = null;
 }
 
 // Any user input cancels whichever animation is running.
@@ -429,15 +440,81 @@ function cancelAnimations() {
   cancelDive();
 }
 
-/* Double-click starts a sustained dive: continuous zoom toward the
- * clicked point, ramping up to cruise speed. It runs until the user
- * interacts again (any input cancels it) or the zoom clamp says there
- * is nothing further to dive into. */
+/* Double-click starts a sustained dive. Zooming blindly at the clicked
+ * pixel almost always bottoms out in featureless red or white, so the
+ * dive picks an interesting destination instead: the nearest visible
+ * cross to the click, then a random sub-cross of it just past the edge
+ * of visibility. Each time the target grows to fill half the viewport
+ * the dive re-targets a random corner of it, so the descent wanders
+ * the recursion indefinitely, always centred on detail. Any input
+ * cancels it.
+ *
+ * diveTarget is the target flag's top-left and height in current-root
+ * coordinates; rebase() transforms it whenever the root changes. */
+
+let diveTarget = null; // {x, y, fs} or null
+
+function diveTargetCenter() {
+  return [diveTarget.x + (FLAG_W / 2) * diveTarget.fs,
+          diveTarget.y + (FLAG_H / 2) * diveTarget.fs];
+}
+
+function descendTargetRandom() {
+  const c = Math.floor(Math.random() * 4);
+  diveTarget.x += CORNERS[c][0] * diveTarget.fs;
+  diveTarget.y += CORNERS[c][1] * diveTarget.fs;
+  diveTarget.fs *= SUB;
+}
+
+const DIVE_MIN_VISIBLE = 24; // px — smallest flag that counts as "visible"
+
+function pickDiveTarget(fx, fy) {
+  // Walk down the chain of flags containing the click, as long as the
+  // containing sub-flag is still comfortably visible on screen.
+  let x = 0, y = 0, fs = 1;
+  for (let guard = 0; guard < 64; guard++) {
+    let entered = false;
+    for (let c = 0; c < 4; c++) {
+      const sx = x + CORNERS[c][0] * fs, sy = y + CORNERS[c][1] * fs;
+      const sfs = fs * SUB;
+      if (sfs * zoom < DIVE_MIN_VISIBLE) continue;
+      if (fx >= sx && fx <= sx + FLAG_W * sfs &&
+          fy >= sy && fy <= sy + FLAG_H * sfs) {
+        x = sx; y = sy; fs = sfs;
+        entered = true;
+        break;
+      }
+    }
+    if (!entered) break;
+  }
+  // Nearest cross to the click: this flag's own, or one of its four
+  // sub-flags' (a cross is centred in its flag).
+  let bx = x, by = y, bfs = fs;
+  let best = Math.hypot(fx - (x + FLAG_W / 2 * fs),
+                        fy - (y + FLAG_H / 2 * fs));
+  for (let c = 0; c < 4; c++) {
+    const sx = x + CORNERS[c][0] * fs, sy = y + CORNERS[c][1] * fs;
+    const sfs = fs * SUB;
+    const d = Math.hypot(fx - (sx + FLAG_W / 2 * sfs),
+                         fy - (sy + FLAG_H / 2 * sfs));
+    if (d < best) { best = d; bx = sx; by = sy; bfs = sfs; }
+  }
+  diveTarget = { x: bx, y: by, fs: bfs };
+  // Commit to a random deep sub-cross, just past the edge of visibility.
+  while (diveTarget.fs * zoom > DIVE_MIN_VISIBLE) descendTargetRandom();
+}
+
 function startDive(clientX, clientY) {
   cancelAnimations();
+  const dpr = canvas.width / canvas.clientWidth;
+  const fx = (clientX * dpr - canvas.width / 2) / zoom + viewX;
+  const fy = (clientY * dpr - canvas.height / 2) / zoom + viewY;
+  pickDiveTarget(fx, fy);
   diveActive = true;
+
   const cruiseRate = 2.4 / 1000; // log-zoom per ms (~1.5 depth levels/s)
   const rampMs = 600;
+  const panTau = 320;            // ms — target's ease toward screen centre
   let start = null;
   let last = null;
 
@@ -446,16 +523,25 @@ function startDive(clientX, clientY) {
     if (start === null) { start = now; last = now; }
     const dt = Math.min(now - last, 100);
     last = now;
-    const ramp = Math.min(1, (now - start) / rampMs);
-    const rate = cruiseRate * smoothstep(ramp);
-    const before = zoom;
-    zoomAt(clientX, clientY, Math.exp(rate * dt));
-    // applyZoom leaves zoom untouched only when the clamp blocked it —
-    // the dive has bottomed out on a featureless region, so stop.
-    if (ramp === 1 && zoom === before) {
-      cancelDive();
-      return;
-    }
+    const rate = cruiseRate * smoothstep(Math.min(1, (now - start) / rampMs));
+
+    // Once the target fills half the viewport, wander deeper.
+    while (diveTarget.fs * zoom > canvas.height * 0.5) descendTargetRandom();
+
+    const [tx, ty] = diveTargetCenter();
+    // The target's screen position eases toward the centre while the
+    // zoom advances anchored on the target, so the dive both closes in
+    // on the cross and re-centres it.
+    const sx0 = (tx - viewX) * zoom + canvas.width / 2;
+    const sy0 = (ty - viewY) * zoom + canvas.height / 2;
+    const blend = 1 - Math.exp(-dt / panTau);
+    const sx = sx0 + (canvas.width / 2 - sx0) * blend;
+    const sy = sy0 + (canvas.height / 2 - sy0) * blend;
+    zoom = clampZoom(zoom * Math.exp(rate * dt));
+    viewX = tx - (sx - canvas.width / 2) / zoom;
+    viewY = ty - (sy - canvas.height / 2) / zoom;
+    rebase();
+    scheduleRender();
     diveRaf = requestAnimationFrame(tick);
   }
 
