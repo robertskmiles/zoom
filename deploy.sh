@@ -19,7 +19,7 @@ fi
 git cat-file blob "HEAD:$FILE" | base64 -w0 > /tmp/georgia_flag.b64
 gh api -X PUT "repos/$REPO/contents/$DEST" \
   -f message="Update georgia_flag.html from zoom repo ($(git rev-parse --short HEAD))" \
-  -f content="@/tmp/georgia_flag.b64" \
+  -F content="@/tmp/georgia_flag.b64" \
   -f sha="$remote_sha" > /dev/null
 rm -f /tmp/georgia_flag.b64
 
