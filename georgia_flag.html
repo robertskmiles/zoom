@@ -412,6 +412,56 @@ function cancelResetAnimation() {
   resetActive = false;
 }
 
+let diveRaf = null;
+let diveActive = false;
+
+function cancelDive() {
+  if (diveRaf !== null) {
+    cancelAnimationFrame(diveRaf);
+    diveRaf = null;
+  }
+  diveActive = false;
+}
+
+// Any user input cancels whichever animation is running.
+function cancelAnimations() {
+  cancelResetAnimation();
+  cancelDive();
+}
+
+/* Double-click starts a sustained dive: continuous zoom toward the
+ * clicked point, ramping up to cruise speed. It runs until the user
+ * interacts again (any input cancels it) or the zoom clamp says there
+ * is nothing further to dive into. */
+function startDive(clientX, clientY) {
+  cancelAnimations();
+  diveActive = true;
+  const cruiseRate = 2.4 / 1000; // log-zoom per ms (~1.5 depth levels/s)
+  const rampMs = 600;
+  let start = null;
+  let last = null;
+
+  function tick(now) {
+    if (!diveActive) return;
+    if (start === null) { start = now; last = now; }
+    const dt = Math.min(now - last, 100);
+    last = now;
+    const ramp = Math.min(1, (now - start) / rampMs);
+    const rate = cruiseRate * smoothstep(ramp);
+    const before = zoom;
+    zoomAt(clientX, clientY, Math.exp(rate * dt));
+    // applyZoom leaves zoom untouched only when the clamp blocked it —
+    // the dive has bottomed out on a featureless region, so stop.
+    if (ramp === 1 && zoom === before) {
+      cancelDive();
+      return;
+    }
+    diveRaf = requestAnimationFrame(tick);
+  }
+
+  diveRaf = requestAnimationFrame(tick);
+}
+
 function smoothstep(t) {
   return t * t * (3 - 2 * t);
 }
@@ -421,7 +471,7 @@ function lerp(a, b, t) {
 }
 
 function reset() {
-  cancelResetAnimation();
+  cancelAnimations();
   resetActive = true;
 
   const cx = canvas.clientWidth / 2;
@@ -525,7 +575,7 @@ window.addEventListener('resize', () => {
 let dragging = false, lastPx = 0, lastPy = 0;
 
 canvas.addEventListener('mousedown', (e) => {
-  cancelResetAnimation();
+  cancelAnimations();
   dragging = true;
   lastPx = e.clientX; lastPy = e.clientY;
   canvas.classList.add('dragging');
@@ -536,7 +586,7 @@ window.addEventListener('mouseup', () => {
 });
 window.addEventListener('mousemove', (e) => {
   if (!dragging) return;
-  cancelResetAnimation();
+  cancelAnimations();
   const dpr = canvas.width / canvas.clientWidth;
   const dx = (e.clientX - lastPx) * dpr;
   const dy = (e.clientY - lastPy) * dpr;
@@ -548,7 +598,7 @@ window.addEventListener('mousemove', (e) => {
 });
 
 canvas.addEventListener('wheel', (e) => {
-  cancelResetAnimation();
+  cancelAnimations();
   e.preventDefault();
   // Normalise deltaMode: Firefox reports lines (mode 1), not pixels
   let dy = e.deltaY;
@@ -558,8 +608,7 @@ canvas.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 canvas.addEventListener('dblclick', (e) => {
-  cancelResetAnimation();
-  zoomAt(e.clientX, e.clientY, 2.5);
+  startDive(e.clientX, e.clientY);
 });
 
 // Apply a zoom step about a client-space point, without scheduling a
@@ -609,7 +658,7 @@ function pinchGeometry() {
 }
 
 canvas.addEventListener('touchstart', (e) => {
-  cancelResetAnimation();
+  cancelAnimations();
   for (const t of e.changedTouches) {
     touches.set(t.identifier, { x: t.clientX, y: t.clientY });
   }
@@ -682,7 +731,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') {
-    cancelResetAnimation();
+    cancelAnimations();
     const f = (e.key === '+' || e.key === '=') ? 1.4 : 1 / 1.4;
     zoomAt(canvas.clientWidth / 2, canvas.clientHeight / 2, f);
     e.preventDefault();
@@ -695,7 +744,7 @@ window.addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowDown')  viewY += step / zoom;
   else handled = false;
   if (handled) {
-    cancelResetAnimation();
+    cancelAnimations();
     rebase();
     scheduleRender();
     e.preventDefault();
