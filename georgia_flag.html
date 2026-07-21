@@ -443,11 +443,12 @@ function cancelAnimations() {
 /* Double-click starts a sustained dive. Zooming blindly at the clicked
  * pixel almost always bottoms out in featureless red or white, so the
  * dive picks an interesting destination instead: the nearest visible
- * cross to the click, then a random sub-cross of it just past the edge
- * of visibility. Each time the target grows to fill half the viewport
- * the dive re-targets a random corner of it, so the descent wanders
- * the recursion indefinitely, always centred on detail. Any input
- * cancels it.
+ * cross to the click, extended by a random corner path deep past the
+ * edge of visibility. The path is always kept DIVE_LOOKAHEAD (several
+ * levels) deeper than the viewport scale, so each lazy extension moves the
+ * anchor by well under a pixel: the result is one smooth, straight
+ * zoom along a fixed limit point of the recursion, threading through
+ * cross after cross indefinitely. Any input cancels it.
  *
  * diveTarget is the target flag's top-left and height in current-root
  * coordinates; rebase() transforms it whenever the root changes. */
@@ -467,6 +468,18 @@ function descendTargetRandom() {
 }
 
 const DIVE_MIN_VISIBLE = 24; // px — smallest flag that counts as "visible"
+
+// Keep the target flag this many levels below viewport scale. Extending
+// the random path then perturbs the anchor point by at most
+// SUB^LOOKAHEAD × viewport ≈ 0.01 px — invisible, so the dive stays a
+// single straight zoom even though the path is chosen lazily.
+const DIVE_LOOKAHEAD = Math.pow(SUB, 7);
+
+function extendDiveTarget() {
+  while (diveTarget.fs * zoom > canvas.height * DIVE_LOOKAHEAD) {
+    descendTargetRandom();
+  }
+}
 
 function pickDiveTarget(fx, fy) {
   // Walk down the chain of flags containing the click, as long as the
@@ -500,8 +513,8 @@ function pickDiveTarget(fx, fy) {
     if (d < best) { best = d; bx = sx; by = sy; bfs = sfs; }
   }
   diveTarget = { x: bx, y: by, fs: bfs };
-  // Commit to a random deep sub-cross, just past the edge of visibility.
-  while (diveTarget.fs * zoom > DIVE_MIN_VISIBLE) descendTargetRandom();
+  // Commit to a random corner path far past the edge of visibility.
+  extendDiveTarget();
 }
 
 function startDive(clientX, clientY) {
@@ -525,8 +538,8 @@ function startDive(clientX, clientY) {
     last = now;
     const rate = cruiseRate * smoothstep(Math.min(1, (now - start) / rampMs));
 
-    // Once the target fills half the viewport, wander deeper.
-    while (diveTarget.fs * zoom > canvas.height * 0.5) descendTargetRandom();
+    // Lazily extend the committed path, staying far below view scale.
+    extendDiveTarget();
 
     const [tx, ty] = diveTargetCenter();
     // The target's screen position eases toward the centre while the
