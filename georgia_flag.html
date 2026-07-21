@@ -366,10 +366,12 @@ function maybeDescend() {
     viewY = (viewY - oy) / SUB;
     zoom *= SUB;
     path.push(chosen);
-    if (diveTarget) {
-      diveTarget.x = (diveTarget.x - ox) / SUB;
-      diveTarget.y = (diveTarget.y - oy) / SUB;
-      diveTarget.fs /= SUB;
+    // The dive target path is relative to the root: descending consumes
+    // its first corner (which must match — the view is inside the target
+    // chain whenever a dive is running).
+    if (divePath) {
+      if (divePath.length > 0 && divePath[0] === chosen) divePath.shift();
+      else cancelDive();
     }
   }
 }
@@ -386,11 +388,7 @@ function maybeAscend() {
     viewX = ox + viewX * SUB;
     viewY = oy + viewY * SUB;
     zoom /= SUB;
-    if (diveTarget) {
-      diveTarget.x = ox + diveTarget.x * SUB;
-      diveTarget.y = oy + diveTarget.y * SUB;
-      diveTarget.fs *= SUB;
-    }
+    if (divePath) divePath.unshift(c);
   }
 }
 
@@ -431,7 +429,7 @@ function cancelDive() {
     diveRaf = null;
   }
   diveActive = false;
-  diveTarget = null;
+  divePath = null;
 }
 
 // Any user input cancels whichever animation is running.
@@ -450,21 +448,23 @@ function cancelAnimations() {
  * zoom along a fixed limit point of the recursion, threading through
  * cross after cross indefinitely. Any input cancels it.
  *
- * diveTarget is the target flag's top-left and height in current-root
- * coordinates; rebase() transforms it whenever the root changes. */
+ * The target is stored as a PATH of corner indices below the current
+ * root, not as coordinates: rebasing coordinates would multiply their
+ * float error by 5 at every descent (visibly wrong after ~22 levels),
+ * whereas shifting an exact integer path is lossless at any depth.
+ * The target flag's coordinates are recomputed fresh each frame from
+ * the path, so error never accumulates. */
 
-let diveTarget = null; // {x, y, fs} or null
+let divePath = null; // corner indices from current root to target flag
 
-function diveTargetCenter() {
-  return [diveTarget.x + (FLAG_W / 2) * diveTarget.fs,
-          diveTarget.y + (FLAG_H / 2) * diveTarget.fs];
-}
-
-function descendTargetRandom() {
-  const c = Math.floor(Math.random() * 4);
-  diveTarget.x += CORNERS[c][0] * diveTarget.fs;
-  diveTarget.y += CORNERS[c][1] * diveTarget.fs;
-  diveTarget.fs *= SUB;
+function diveTargetFlag() {
+  let x = 0, y = 0, fs = 1;
+  for (const c of divePath) {
+    x += CORNERS[c][0] * fs;
+    y += CORNERS[c][1] * fs;
+    fs *= SUB;
+  }
+  return { x, y, fs };
 }
 
 const DIVE_MIN_VISIBLE = 24; // px — smallest flag that counts as "visible"
@@ -476,14 +476,18 @@ const DIVE_MIN_VISIBLE = 24; // px — smallest flag that counts as "visible"
 const DIVE_LOOKAHEAD = Math.pow(SUB, 7);
 
 function extendDiveTarget() {
-  while (diveTarget.fs * zoom > canvas.height * DIVE_LOOKAHEAD) {
-    descendTargetRandom();
+  let fs = Math.pow(SUB, divePath.length);
+  while (fs * zoom > canvas.height * DIVE_LOOKAHEAD) {
+    divePath.push(Math.floor(Math.random() * 4));
+    fs *= SUB;
   }
 }
 
 function pickDiveTarget(fx, fy) {
   // Walk down the chain of flags containing the click, as long as the
-  // containing sub-flag is still comfortably visible on screen.
+  // containing sub-flag is still comfortably visible on screen,
+  // collecting the corner path as we go.
+  const p = [];
   let x = 0, y = 0, fs = 1;
   for (let guard = 0; guard < 64; guard++) {
     let entered = false;
@@ -494,6 +498,7 @@ function pickDiveTarget(fx, fy) {
       if (fx >= sx && fx <= sx + FLAG_W * sfs &&
           fy >= sy && fy <= sy + FLAG_H * sfs) {
         x = sx; y = sy; fs = sfs;
+        p.push(c);
         entered = true;
         break;
       }
@@ -502,7 +507,7 @@ function pickDiveTarget(fx, fy) {
   }
   // Nearest cross to the click: this flag's own, or one of its four
   // sub-flags' (a cross is centred in its flag).
-  let bx = x, by = y, bfs = fs;
+  let bestC = -1;
   let best = Math.hypot(fx - (x + FLAG_W / 2 * fs),
                         fy - (y + FLAG_H / 2 * fs));
   for (let c = 0; c < 4; c++) {
@@ -510,9 +515,10 @@ function pickDiveTarget(fx, fy) {
     const sfs = fs * SUB;
     const d = Math.hypot(fx - (sx + FLAG_W / 2 * sfs),
                          fy - (sy + FLAG_H / 2 * sfs));
-    if (d < best) { best = d; bx = sx; by = sy; bfs = sfs; }
+    if (d < best) { best = d; bestC = c; }
   }
-  diveTarget = { x: bx, y: by, fs: bfs };
+  if (bestC >= 0) p.push(bestC);
+  divePath = p;
   // Commit to a random corner path far past the edge of visibility.
   extendDiveTarget();
 }
@@ -541,7 +547,9 @@ function startDive(clientX, clientY) {
     // Lazily extend the committed path, staying far below view scale.
     extendDiveTarget();
 
-    const [tx, ty] = diveTargetCenter();
+    const tf = diveTargetFlag();
+    const tx = tf.x + (FLAG_W / 2) * tf.fs;
+    const ty = tf.y + (FLAG_H / 2) * tf.fs;
     // The target's screen position eases toward the centre while the
     // zoom advances anchored on the target, so the dive both closes in
     // on the cross and re-centres it.
